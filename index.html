@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<title>Fuel Cost Optimizer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css" />
+<link rel="icon" type="image/svg+xml" href="favicon.svg" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 40 40" aria-label="Fuel Cost Optimizer">
+      <circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M12 26 L20 10 L28 26 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      <circle cx="20" cy="22" r="2" fill="currentColor"/>
+    </svg>
+    <div>
+      <h1>Fuel Cost Optimizer</h1>
+      <p class="tagline">Tanker vs. Buy Analysis for Multi-Leg Trips</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <button class="btn btn-ghost" id="btn-load">Load</button>
+    <button class="btn btn-ghost" id="btn-save">Save</button>
+    <button class="btn btn-ghost" id="btn-reset">Reset</button>
+  </div>
+</header>
+
+<main>
+  <!-- TRIP HEADER -->
+  <section class="card">
+    <h2>Trip Information</h2>
+    <div class="grid grid-4">
+      <label>Trip Number / Name
+        <input type="text" id="trip-name" placeholder="e.g., N123AB-2026-07-02" />
+      </label>
+      <label>Date
+        <input type="date" id="trip-date" />
+      </label>
+      <label>Pilot in Command
+        <input type="text" id="pilot" placeholder="Full name / initials" />
+      </label>
+      <label>Second in Command
+        <input type="text" id="copilot" placeholder="Full name / initials" />
+      </label>
+    </div>
+    <div class="grid grid-3">
+      <label>Aircraft Tail Number
+        <input type="text" id="tail" placeholder="e.g., N123AB" />
+      </label>
+      <label>Aircraft Type
+        <input type="text" id="ac-type" placeholder="e.g., C560XL" />
+      </label>
+      <label>Fuel Type
+        <select id="fuel-type">
+          <option value="JETA" data-density="6.71" selected>Jet A (6.71 lb/gal @ 15°C)</option>
+          <option value="JETA1" data-density="6.71">Jet A-1 (6.71 lb/gal @ 15°C)</option>
+          <option value="JETB" data-density="6.53">Jet B (6.53 lb/gal @ 15°C)</option>
+          <option value="100LL" data-density="6.01">100LL Avgas (6.01 lb/gal @ 15°C)</option>
+          <option value="UL94" data-density="6.02">UL94 (6.02 lb/gal @ 15°C)</option>
+          <option value="MOGAS" data-density="6.15">Mogas (6.15 lb/gal @ 15°C)</option>
+          <option value="SAF" data-density="6.66">SAF Blend (6.66 lb/gal @ 15°C)</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <!-- LEGS -->
+  <section class="card">
+    <div class="section-header">
+      <h2>Flight Legs</h2>
+      <div>
+        <button class="btn btn-primary" id="btn-add-leg">+ Add Leg</button>
+      </div>
+    </div>
+    <p class="hint">Enter airports in ICAO (e.g., KJFK) or FAA (e.g., 0B5) format. Click <b>Lookup</b> to open live FBO prices and weather; enter values manually or click <b>Auto-fill</b> to use current METAR temperature.</p>
+    <div id="legs-container"></div>
+  </section>
+
+  <!-- CONSTRAINTS -->
+  <section class="card">
+    <h2>Aircraft Constraints</h2>
+    <div class="grid grid-3">
+      <label>Max Fuel Load per Leg (lb)
+        <input type="number" id="max-fuel" value="14620" min="0" step="1" />
+        <span class="sub">Default 14,620 lb. Override based on flight planning.</span>
+      </label>
+      <label>Minimum Reserve Fuel (lb)
+        <input type="number" id="min-reserve" value="0" min="0" step="1" />
+        <span class="sub">Fuel that must remain on landing beyond leg burn.</span>
+      </label>
+      <label>Tankering Burn Penalty (%)
+        <input type="number" id="tanker-penalty" value="3" min="0" max="20" step="0.1" />
+        <span class="sub">Extra fuel burn per leg for carrying extra weight. ~3% is typical.</span>
+      </label>
+    </div>
+  </section>
+
+  <!-- RESULTS -->
+  <section class="card" id="results-card">
+    <div class="section-header">
+      <h2>Optimization Results</h2>
+      <div>
+        <button class="btn btn-primary" id="btn-calc">Calculate</button>
+        <button class="btn btn-accent" id="btn-pdf">Export PDF</button>
+      </div>
+    </div>
+    <div id="results"></div>
+  </section>
+</main>
+
+<footer>
+  <p>Fuel Cost Optimizer · <a href="https://github.com/" id="repo-link" target="_blank" rel="noopener">GitHub</a> · Densities per ASTM D1655 / CAN 2-3, 25-M82 at 15°C.</p>
+</footer>
+
+<!-- Leg template -->
+<template id="leg-template">
+  <div class="leg" data-index="">
+    <div class="leg-header">
+      <h3>Leg <span class="leg-num"></span></h3>
+      <button class="btn btn-ghost btn-remove" title="Remove leg">✕</button>
+    </div>
+
+    <div class="grid grid-4">
+      <label>Origin ICAO/FAA
+        <input type="text" class="airport airport-origin" placeholder="e.g., KJUP" maxlength="5" />
+      </label>
+      <label>Destination ICAO/FAA
+        <input type="text" class="airport airport-dest" placeholder="e.g., KTEB" maxlength="5" />
+      </label>
+      <label>Fuel Required for Leg (lb)
+        <input type="number" class="fuel-required" min="0" step="10" placeholder="e.g., 3200" />
+        <span class="sub">Estimated burn for this leg.</span>
+      </label>
+      <label>Origin FBO
+        <input type="text" class="fbo-origin" placeholder="FBO name (optional)" />
+      </label>
+    </div>
+
+    <div class="airport-block">
+      <div class="airport-side">
+        <div class="airport-side-header">
+          <b class="origin-code">Origin</b>
+          <div class="airport-actions">
+            <button type="button" class="btn btn-mini lookup-origin">Lookup Prices</button>
+            <button type="button" class="btn btn-mini weather-origin">Auto-fill Temp</button>
+          </div>
+        </div>
+        <div class="grid grid-3 airport-inputs">
+          <label>Retail Fuel Price ($/gal)
+            <input type="number" class="fuel-price-origin" step="0.01" min="0" placeholder="0.00" />
+          </label>
+          <label>Fuel Temperature (°C)
+            <input type="number" class="fuel-temp-origin" step="0.1" value="15" />
+            <span class="sub">15°C = ASTM standard</span>
+          </label>
+          <label>Effective Density (lb/gal)
+            <input type="number" class="density-origin" step="0.001" readonly />
+          </label>
+        </div>
+        <div class="fees">
+          <b>Fees at Origin (waivable checkbox waives fee if you buy fuel here)</b>
+          <div class="fees-grid grid-fees">
+            <label>Ramp Fee ($)<input type="number" class="fee-ramp-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-ramp-o" checked/> Waivable</label>
+            <label>Handling ($)<input type="number" class="fee-handling-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-handling-o" checked/> Waivable</label>
+            <label>Landing ($)<input type="number" class="fee-landing-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-landing-o"/> Waivable</label>
+            <label>Facility ($)<input type="number" class="fee-facility-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-facility-o"/> Waivable</label>
+            <label>Overnight ($)<input type="number" class="fee-overnight-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-overnight-o"/> Waivable</label>
+            <label>Other ($)<input type="number" class="fee-other-o" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-other-o"/> Waivable</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="airport-side">
+        <div class="airport-side-header">
+          <b class="dest-code">Destination</b>
+          <div class="airport-actions">
+            <button type="button" class="btn btn-mini lookup-dest">Lookup Prices</button>
+            <button type="button" class="btn btn-mini weather-dest">Auto-fill Temp</button>
+          </div>
+        </div>
+        <label class="full">Destination FBO
+          <input type="text" class="fbo-dest" placeholder="FBO name (optional)" />
+        </label>
+        <div class="grid grid-3 airport-inputs">
+          <label>Retail Fuel Price ($/gal)
+            <input type="number" class="fuel-price-dest" step="0.01" min="0" placeholder="0.00" />
+          </label>
+          <label>Fuel Temperature (°C)
+            <input type="number" class="fuel-temp-dest" step="0.1" value="15" />
+          </label>
+          <label>Effective Density (lb/gal)
+            <input type="number" class="density-dest" step="0.001" readonly />
+          </label>
+        </div>
+        <div class="fees">
+          <b>Fees at Destination</b>
+          <div class="fees-grid grid-fees">
+            <label>Ramp Fee ($)<input type="number" class="fee-ramp-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-ramp-d" checked/> Waivable</label>
+            <label>Handling ($)<input type="number" class="fee-handling-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-handling-d" checked/> Waivable</label>
+            <label>Landing ($)<input type="number" class="fee-landing-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-landing-d"/> Waivable</label>
+            <label>Facility ($)<input type="number" class="fee-facility-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-facility-d"/> Waivable</label>
+            <label>Overnight ($)<input type="number" class="fee-overnight-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-overnight-d"/> Waivable</label>
+            <label>Other ($)<input type="number" class="fee-other-d" step="0.01" min="0" value="0"/></label>
+            <label class="waiv"><input type="checkbox" class="wv-other-d"/> Waivable</label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<!-- Third-party: html2canvas + jsPDF (used directly by exportPDF) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="airports.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

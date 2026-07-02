@@ -2,7 +2,7 @@
 
 A single-page web app for analyzing whether to **tanker fuel** from origin or **purchase at destination** for multi-leg flight operations. Runs entirely in the browser — no backend, no login, no data leaves your device.
 
-Live app: **[https://<your-username>.github.io/fuel-cost-optimizer/](#)**
+Live app: **[https://flas-tech.github.io/fuel-cost-optimizer/](https://flas-tech.github.io/fuel-cost-optimizer/)**
 
 ---
 
@@ -39,7 +39,7 @@ For each leg *i*:
 ## Local development
 
 ```bash
-git clone https://github.com/<your-username>/fuel-cost-optimizer.git
+git clone https://github.com/flas-tech/fuel-cost-optimizer.git
 cd fuel-cost-optimizer
 python3 -m http.server 8000
 # open http://localhost:8000

@@ -86,11 +86,11 @@ function validateStep(step) {
 
   // Step-specific extras
   if (step === 3) {
-    // At least one route with origin AND dest
+    // Fuel optimization requires AT LEAST 2 legs
     const routeItems = document.querySelectorAll('#route-container .route-item');
-    if (routeItems.length === 0) {
-      errors.push('no-legs');
-      toast('Add at least one leg to continue.', 'bad');
+    if (routeItems.length < 2) {
+      errors.push('need-2-legs');
+      toast('Fuel cost optimization requires at least 2 legs. Add another leg.', 'bad');
     } else {
       routeItems.forEach(r => {
         const o = r.querySelector('.route-origin');
@@ -102,13 +102,21 @@ function validateStep(step) {
   }
 
   if (step === 4) {
-    // For each leg require: fuel-required > 0, leg-max-fuel > 0, fuel-price-origin > 0
-    document.querySelectorAll('#legs-container .leg').forEach(leg => {
-      ['.fuel-required', '.leg-max-fuel', '.fuel-price-origin'].forEach(sel => {
+    // For each leg require: fuel-required > 0, leg-max-fuel > 0, fuel-price-origin > 0,
+    // and landing-fuel-desired must be present (can be 0 only if not last leg? we require >=0 explicitly)
+    const legEls = document.querySelectorAll('#legs-container .leg');
+    legEls.forEach((leg, idx) => {
+      ['.fuel-required', '.leg-max-fuel', '.fuel-price-origin', '.landing-fuel-desired'].forEach(sel => {
         const el = leg.querySelector(sel);
         if (!el) return;
-        const v = parseFloat(el.value);
-        if (!v || v <= 0) { el.classList.add('invalid'); errors.push(el); }
+        const raw = (el.value || '').trim();
+        const v = parseFloat(raw);
+        // landing fuel: require an entered value (>=0); others require > 0
+        if (sel === '.landing-fuel-desired') {
+          if (raw === '' || isNaN(v) || v < 0) { el.classList.add('invalid'); errors.push(el); }
+        } else {
+          if (!v || v <= 0) { el.classList.add('invalid'); errors.push(el); }
+        }
       });
     });
   }
@@ -204,6 +212,8 @@ function syncLegsFromRoute() {
       maxFuel: prev.maxFuel,
       minGalToWaive: prev.minGalToWaive,
       landingFuelDesired: prev.landingFuelDesired,
+      isHomeOrigin: prev.isHomeOrigin,
+      isHomeDest: prev.isHomeDest,
       ...['ramp','handling','landing','facility','overnight','other'].reduce((o,f) => {
         if (prev.origFees) { o[`fee_${f}_o`] = prev.origFees[f].amount; o[`wv_${f}_o`] = prev.origFees[f].waivable; }
         if (prev.destFees) { o[`fee_${f}_d`] = prev.destFees[f].amount; o[`wv_${f}_d`] = prev.destFees[f].waivable; }
@@ -262,6 +272,18 @@ function addLegCard(data) {
     if (def && def.value) legMaxFuelEl.value = def.value;
   }
 
+  // Home-base toggles: check the box to zero fees at that airport and hide the fee grid
+  const wireHomeBase = (chkSel, sideSel) => {
+    const chk = leg.querySelector(chkSel);
+    const side = leg.querySelector(sideSel);
+    if (!chk || !side) return;
+    const apply = () => side.classList.toggle('is-home-base', chk.checked);
+    chk.addEventListener('change', apply);
+    apply();
+  };
+  wireHomeBase('.is-home-origin', '.airport-origin-side');
+  wireHomeBase('.is-home-dest', '.airport-dest-side');
+
   $('#legs-container').appendChild(leg);
   if (data) hydrateLeg(leg, data);
 }
@@ -309,6 +331,12 @@ function hydrateLeg(leg, d) {
   set('.leg-max-fuel', d.maxFuel);
   set('.leg-min-gal-waive', d.minGalToWaive);
   set('.landing-fuel-desired', d.landingFuelDesired);
+  if (d.isHomeOrigin !== undefined) {
+    const c = leg.querySelector('.is-home-origin'); if (c) { c.checked = !!d.isHomeOrigin; c.dispatchEvent(new Event('change')); }
+  }
+  if (d.isHomeDest !== undefined) {
+    const c = leg.querySelector('.is-home-dest'); if (c) { c.checked = !!d.isHomeDest; c.dispatchEvent(new Event('change')); }
+  }
   ['ramp','handling','landing','facility','overnight','other'].forEach(f => {
     if (d[`fee_${f}_o`] != null) set(`.fee-${f}-o`, d[`fee_${f}_o`]);
     if (d[`fee_${f}_d`] != null) set(`.fee-${f}-d`, d[`fee_${f}_d`]);
@@ -332,6 +360,11 @@ function readLeg(legEl) {
     origFees[f] = { amount: val(`.fee-${f}-o`, true), waivable: chk(`.wv-${f}-o`) };
     destFees[f] = { amount: val(`.fee-${f}-d`, true), waivable: chk(`.wv-${f}-d`) };
   });
+  const isHomeOrigin = chk('.is-home-origin');
+  const isHomeDest = chk('.is-home-dest');
+  // Zero out fees at any airport marked as home base — they are not charged there.
+  if (isHomeOrigin) ['ramp','handling','landing','facility','overnight','other'].forEach(f => { origFees[f].amount = 0; });
+  if (isHomeDest) ['ramp','handling','landing','facility','overnight','other'].forEach(f => { destFees[f].amount = 0; });
   return {
     origin: (legEl._origin || '').toUpperCase(),
     dest: (legEl._dest || '').toUpperCase(),
@@ -347,6 +380,7 @@ function readLeg(legEl) {
     maxFuel: val('.leg-max-fuel', true),
     minGalToWaive: val('.leg-min-gal-waive', true),
     landingFuelDesired: val('.landing-fuel-desired', true),
+    isHomeOrigin, isHomeDest,
     origFees, destFees
   };
 }
@@ -381,6 +415,21 @@ function calculate() {
   let totalTankerCost = 0;
   let totalBaselineCost = 0;
 
+  // ------------------------------------------------------------------
+  // FUEL ACCOUNTING MODEL
+  //   landing_fuel[i]      = user-specified landingFuelDesired[i]
+  //   departure_fuel[i]    = fuelRequired[i] + landing_fuel[i]    (baseline: no tankering)
+  //   loading_fuel_dest[i] = fuel uploaded at destination of leg i
+  //                        = max(0, departure_fuel[i+1] - landing_fuel[i])
+  //   For the LAST leg there is no next leg, so no uplift and no tankering decision.
+  //   Identity: fuel_loaded_at_origin[i] - fuelRequired[i] = landing_fuel[i]
+  //             landing_fuel[i] + loading_fuel_dest[i]     = departure_fuel[i+1]
+  //
+  //   TANKERING (leg i < last): pre-buy loading_fuel_dest[i] at origin instead of dest.
+  //   That extra fuel is carried through the leg, so tanker penalty (extra burn) applies.
+  //   Home-base airports have all fees zeroed in readLeg().
+  // ------------------------------------------------------------------
+
   for (let i = 0; i < legs.length; i++) {
     const leg = legs[i];
     const nextLeg = legs[i + 1];
@@ -389,119 +438,150 @@ function calculate() {
     const legMaxFuel = leg.maxFuel > 0 ? leg.maxFuel : defaultMaxFuel;
     const minGalToWaive = Math.max(0, leg.minGalToWaive || 0);
     const landingFuelDesired = Math.max(0, leg.landingFuelDesired || 0);
+    const nextLanding = isLast ? 0 : Math.max(0, nextLeg.landingFuelDesired || 0);
+    const nextBurn = isLast ? 0 : Math.max(0, nextLeg.fuelRequired || 0);
 
     if (!leg.origin || !leg.dest) warnings.push(`Leg ${i+1}: missing airport code.`);
     if (leg.fuelRequired <= 0) warnings.push(`Leg ${i+1}: fuel required for leg is 0.`);
     if (leg.priceOrigin <= 0) warnings.push(`Leg ${i+1}: origin fuel price is 0.`);
-    if (leg.priceDest <= 0 && !isLast) warnings.push(`Leg ${i+1}: destination fuel price is 0.`);
+    if (isLast && landingFuelDesired < minReserve) {
+      warnings.push(`Leg ${i+1}: landing fuel desired (${fmt0(landingFuelDesired)} lb) is below minimum reserve (${fmt0(minReserve)} lb).`);
+    }
 
     const densO = leg.densityOrigin || densityAtTemp(fuelType, leg.tempOrigin);
     const densD = leg.densityDest || densityAtTemp(fuelType, leg.tempDest);
 
-    // Fuel needed at destination arrival = next leg burn (or reserve on last leg) + landing fuel desired
-    const forwardNeed = isLast ? minReserve : nextLeg.fuelRequired;
-    const fuelNeededAtDest = forwardNeed + landingFuelDesired;
+    // Fuel to UPLOAD at destination of this leg (bring tanks from landing fuel up
+    // to next leg's departure fuel). For the last leg, there is no uplift.
+    const nextLegDeparture = nextBurn + nextLanding;
+    const uploadNeededAtDest = isLast ? 0 : Math.max(0, nextLegDeparture - landingFuelDesired);
+    if (!isLast && uploadNeededAtDest === 0 && nextLegDeparture > 0) {
+      warnings.push(`Leg ${i+1}: landing fuel (${fmt0(landingFuelDesired)} lb) already covers next-leg departure (${fmt0(nextLegDeparture)} lb) — no purchase needed at ${leg.dest}.`);
+    }
+    if (!isLast && leg.priceDest <= 0 && uploadNeededAtDest > 0) {
+      warnings.push(`Leg ${i+1}: destination fuel price is 0 but ${fmt0(uploadNeededAtDest)} lb needs to be uploaded there.`);
+    }
 
-    // Departure fuel from origin = leg burn + fuelNeededAtDest (base loadout for the leg)
-    // (Baseline departure fuel — before deciding to tanker.)
-    const departureFuelBaseline = leg.fuelRequired + fuelNeededAtDest;
+    // Baseline: don't tanker. Depart with just fuel-required + landing-fuel-desired.
+    const departureFuelBaseline = leg.fuelRequired + landingFuelDesired;
 
-    // === Option A: TANKER === (buy extra at origin, don't fuel at dest)
-    const tankerPenaltyBurn = fuelNeededAtDest * penaltyPct;
-    const extraTankeredLbs = fuelNeededAtDest + tankerPenaltyBurn;
-    const totalOriginBuyLbs = leg.fuelRequired + extraTankeredLbs;
-    const tankerGallonsExtra = extraTankeredLbs / densO;
-    const tankerCostExtra = tankerGallonsExtra * leg.priceOrigin;
-    const destFeesIfNoBuy = sumFees(leg.destFees, true);
+    // Fees at destination.
+    // If dest is home base, fees were zeroed in readLeg; both branches will be 0.
+    const destFeesFull   = sumFees(leg.destFees, true);   // no fuel bought at dest -> waivables NOT credited
+    const destFeesNoWaiv = sumFees(leg.destFees, false);  // fuel bought -> waivables credited
 
-    // === Option B: BUY AT DEST ===
-    const destBuyLbs = fuelNeededAtDest;
-    const destGallons = destBuyLbs / densD;
-    const buyDestCost = destGallons * (leg.priceDest || 0);
-    const destWaiverMet_full = destGallons >= minGalToWaive;
-    const destFeesIfBuy = destWaiverMet_full
-      ? sumFees(leg.destFees, false)
-      : sumFees(leg.destFees, true);
-    const destFeeDelta = destFeesIfNoBuy - destFeesIfBuy;
-
-    let totalTankerLegCost, totalBuyLegCost, savings, recommendation, optimalBuyOriginLbs, capped;
+    let totalTankerLegCost = 0;
+    let totalBuyLegCost = 0;
+    let savings = 0;
+    let recommendation = 'NEUTRAL';
+    let optimalBuyOriginLbs = 0;
+    let capped = false;
     let destGallonsPurchased = 0;
     let destWaiverApplied = false;
-    // Actual "departure fuel from this leg's origin" once decision is made.
-    let departureFuel;
-    // Fuel loaded at destination (post-arrival, for next leg).
+    let departureFuel = departureFuelBaseline;
     let loadingFuelAtDest = 0;
+    let tankerPenaltyBurn = 0;
+    let extraTankeredLbs = 0;
+    let tankerGallonsExtra = 0;
+    let tankerCostExtra = 0;
+    let destBuyLbs = 0;
+    let destGallons = 0;
+    let buyDestCost = 0;
+    let destWaiverMet_full = false;
+    let destFeesIfBuy = destFeesFull;
+    let destFeesIfNoBuy = destFeesFull;
+    let destFeeDelta = 0;
+    let baseOriginCost = 0;
 
-    if (isLast) {
-      if (minReserve > 0 || landingFuelDesired > 0) {
-        totalTankerLegCost = tankerCostExtra;
-        totalBuyLegCost = buyDestCost + destFeesIfBuy;
-        savings = totalBuyLegCost - totalTankerLegCost;
-        optimalBuyOriginLbs = savings > 0 ? extraTankeredLbs : 0;
-      } else {
-        totalTankerLegCost = 0; totalBuyLegCost = 0; savings = 0; optimalBuyOriginLbs = 0;
-      }
-      recommendation = savings > 5 ? 'TANKER' : (savings < -5 ? 'BUY' : 'NEUTRAL');
-      capped = false;
-      if (recommendation !== 'TANKER' && fuelNeededAtDest > 0) {
-        destGallonsPurchased = destGallons;
-        destWaiverApplied = destWaiverMet_full;
-        loadingFuelAtDest = fuelNeededAtDest;
-      }
-      departureFuel = leg.fuelRequired + (recommendation === 'TANKER' ? optimalBuyOriginLbs : 0);
+    // Cost of the baseline origin fuel purchase (always needed).
+    const baseGalAtOrigin = departureFuelBaseline / densO;
+    baseOriginCost = baseGalAtOrigin * leg.priceOrigin;
+
+    if (isLast || uploadNeededAtDest === 0) {
+      // No tankering decision: land at destination and stop (or already carrying
+      // enough for next leg). Cost = origin fuel + destination fees (waivables not
+      // credited since no fuel is bought at dest). Home base -> fees = 0.
+      loadingFuelAtDest = 0;
+      departureFuel = departureFuelBaseline;
+      totalBuyLegCost = baseOriginCost + destFeesFull;
+      totalTankerLegCost = totalBuyLegCost;
+      recommendation = 'NEUTRAL';
     } else {
-      totalTankerLegCost = tankerCostExtra + destFeesIfNoBuy;
-      totalBuyLegCost = buyDestCost + destFeesIfBuy;
+      // === Option B: BUY AT DESTINATION ===
+      destBuyLbs = uploadNeededAtDest;
+      destGallons = destBuyLbs / densD;
+      buyDestCost = destGallons * (leg.priceDest || 0);
+      destWaiverMet_full = destGallons >= minGalToWaive;
+      destFeesIfBuy = destWaiverMet_full ? destFeesNoWaiv : destFeesFull;
+      totalBuyLegCost = baseOriginCost + buyDestCost + destFeesIfBuy;
+
+      // === Option A: TANKER — pre-buy the upload amount at origin ===
+      tankerPenaltyBurn = uploadNeededAtDest * penaltyPct;
+      extraTankeredLbs = uploadNeededAtDest + tankerPenaltyBurn;
+      const totalOriginBuyLbs = departureFuelBaseline + extraTankeredLbs;
+      tankerGallonsExtra = extraTankeredLbs / densO;
+      tankerCostExtra = tankerGallonsExtra * leg.priceOrigin;
+      destFeesIfNoBuy = destFeesFull;
+      destFeeDelta = destFeesIfNoBuy - destFeesIfBuy;
+
+      totalTankerLegCost = baseOriginCost + tankerCostExtra + destFeesIfNoBuy;
       savings = totalBuyLegCost - totalTankerLegCost;
-      optimalBuyOriginLbs = savings > 0 ? extraTankeredLbs : 0;
+      optimalBuyOriginLbs = extraTankeredLbs;
       recommendation = savings > 5 ? 'TANKER' : (savings < -5 ? 'BUY' : 'NEUTRAL');
 
       if (recommendation === 'TANKER' && totalOriginBuyLbs > legMaxFuel) {
-        const availableExtra = Math.max(0, legMaxFuel - leg.fuelRequired);
+        // Capped tankering: fill to max fuel, upload the rest at dest.
+        const availableExtra = Math.max(0, legMaxFuel - departureFuelBaseline);
         const tankeredExtraCapped = availableExtra / (1 + penaltyPct);
         const cappedGallonsExtra = availableExtra / densO;
         const cappedCostExtra = cappedGallonsExtra * leg.priceOrigin;
-        const remainingToBuyAtDest = Math.max(0, fuelNeededAtDest - tankeredExtraCapped);
+        const remainingToBuyAtDest = Math.max(0, uploadNeededAtDest - tankeredExtraCapped);
         const remainingGal = remainingToBuyAtDest / densD;
         const remainingCost = remainingGal * (leg.priceDest || 0);
         const partialWaiverMet = remainingGal >= minGalToWaive;
-        const partialDestFees = partialWaiverMet
-          ? sumFees(leg.destFees, false)
-          : sumFees(leg.destFees, true);
-        totalTankerLegCost = cappedCostExtra + remainingCost + partialDestFees;
+        const partialDestFees = partialWaiverMet ? destFeesNoWaiv : destFeesFull;
+        totalTankerLegCost = baseOriginCost + cappedCostExtra + remainingCost + partialDestFees;
         savings = totalBuyLegCost - totalTankerLegCost;
         optimalBuyOriginLbs = tankeredExtraCapped;
         capped = true;
         destGallonsPurchased = remainingGal;
         destWaiverApplied = partialWaiverMet;
         loadingFuelAtDest = remainingToBuyAtDest;
-        warnings.push(`Leg ${i+1}: Max fuel load (${fmt0(legMaxFuel)} lb) capped tankering; partial fuel at dest.`);
+        departureFuel = departureFuelBaseline + availableExtra;
+        warnings.push(`Leg ${i+1}: Max fuel load (${fmt0(legMaxFuel)} lb) capped tankering; partial fuel uploaded at destination.`);
+      } else if (recommendation === 'TANKER') {
+        destGallonsPurchased = 0;
+        destWaiverApplied = false;
+        loadingFuelAtDest = 0;
+        departureFuel = departureFuelBaseline + extraTankeredLbs;
       } else {
-        capped = false;
-        if (recommendation !== 'TANKER') {
-          destGallonsPurchased = destGallons;
-          destWaiverApplied = destWaiverMet_full;
-          loadingFuelAtDest = fuelNeededAtDest;
-        }
+        destGallonsPurchased = destGallons;
+        destWaiverApplied = destWaiverMet_full;
+        loadingFuelAtDest = uploadNeededAtDest;
+        departureFuel = departureFuelBaseline;
       }
-      departureFuel = leg.fuelRequired + (recommendation === 'TANKER' ? optimalBuyOriginLbs : 0);
     }
 
     totalBaselineCost += totalBuyLegCost;
     totalTankerCost += (recommendation === 'TANKER') ? totalTankerLegCost : totalBuyLegCost;
 
+    // Expose forwardNeed/fuelNeededAtDest for the explanation blocks below.
+    const forwardNeed = nextBurn;
+    const fuelNeededAtDest = uploadNeededAtDest;
+
     legAnalyses.push({
-      leg, i, isLast, densO, densD, fuelNeededAtDest, landingFuelDesired, forwardNeed,
-      tankerPenaltyBurn, extraTankeredLbs, totalOriginBuyLbs,
+      leg, i, isLast, densO, densD,
+      fuelNeededAtDest, landingFuelDesired, forwardNeed, nextLanding, nextLegDeparture, uploadNeededAtDest,
+      tankerPenaltyBurn, extraTankeredLbs,
       tankerGallonsExtra, tankerCostExtra, destBuyLbs, destGallons, buyDestCost,
       destFeesIfNoBuy, destFeesIfBuy, destFeeDelta,
       totalTankerLegCost, totalBuyLegCost, savings, recommendation, optimalBuyOriginLbs, capped,
       legMaxFuel, minGalToWaive, destGallonsPurchased, destWaiverApplied, destWaiverMet_full,
-      departureFuel, loadingFuelAtDest, departureFuelBaseline
+      departureFuel, loadingFuelAtDest, departureFuelBaseline, baseOriginCost
     });
   }
 
-  const totalSavings = totalBaselineCost - totalTankerCost;
+    const totalSavings = totalBaselineCost - totalTankerCost;
   const savingsPct = totalBaselineCost > 0 ? (totalSavings / totalBaselineCost * 100) : 0;
 
   const _resultObj = { legAnalyses, totalTankerCost, totalBaselineCost, totalSavings, savingsPct, warnings, fuelTypeLabel, penaltyPct, defaultMaxFuel };
@@ -547,6 +627,7 @@ function renderResults(r) {
           <th>Leg</th>
           <th>Route</th>
           <th class="num">Departure Fuel (lb)</th>
+          <th class="num">Landing Fuel (lb)</th>
           <th class="num">Loading Fuel at Dest (lb)</th>
           <th class="num">Origin $/gal</th>
           <th class="num">Dest $/gal</th>
@@ -557,11 +638,13 @@ function renderResults(r) {
       <tbody>
         ${r.legAnalyses.map(a => {
           const recClass = a.recommendation === 'TANKER' ? 'rec-tanker' : (a.recommendation === 'BUY' ? 'rec-buy' : '');
+          const landingActual = a.departureFuel - a.leg.fuelRequired;
           return `
           <tr>
             <td>${a.i + 1}</td>
             <td><b>${a.leg.origin}</b> → <b>${a.leg.dest}</b></td>
             <td class="num">${fmt0(a.departureFuel)}</td>
+            <td class="num">${fmt0(landingActual)}</td>
             <td class="num">${fmt0(a.loadingFuelAtDest)}</td>
             <td class="num">$${a.leg.priceOrigin.toFixed(2)}</td>
             <td class="num">${a.leg.priceDest ? '$' + a.leg.priceDest.toFixed(2) : '—'}</td>
@@ -582,42 +665,45 @@ function renderResults(r) {
           : '<span class="rec rec-neutral">NEUTRAL — either option is fine</span>');
 
     let text = '';
-    if (a.isLast && a.fuelNeededAtDest === 0) {
-      text = `Final leg with no reserve or landing-fuel requirement — no tankering decision needed. Purchase fuel at ${lg.origin} to cover the leg burn of ${fmt0(lg.fuelRequired)} lb.`;
+    const originDens = a.densO.toFixed(3);
+    const destDens = a.densD.toFixed(3);
+    const _landingActual = a.departureFuel - lg.fuelRequired;
+    const identity = `Fuel identity: fuel_loaded_at_${lg.origin} (${fmt0(a.departureFuel)} lb) − burn (${fmt0(lg.fuelRequired)} lb) = landing_fuel_at_${lg.dest} (${fmt0(_landingActual)} lb).`;
+    if (a.isLast || a.uploadNeededAtDest === 0) {
+      text = `${a.isLast ? 'Final leg' : 'No fuel purchase needed at ' + lg.dest} — no tankering decision. Depart <b>${lg.origin}</b> with <b>${fmt0(a.departureFuel)} lb</b> (${fmt0(lg.fuelRequired)} lb burn + ${fmt0(a.landingFuelDesired)} lb desired at landing).\n\n${identity}`;
     } else {
-      const originDens = a.densO.toFixed(3);
-      const destDens = a.densD.toFixed(3);
       text = `
-Fuel needed at ${lg.dest} arrival: <b>${fmt0(a.fuelNeededAtDest)} lb</b>${a.landingFuelDesired > 0 ? ` (${fmt0(a.forwardNeed)} for next leg + ${fmt0(a.landingFuelDesired)} landing fuel desired)` : (a.isLast ? ' (reserve)' : ' (next leg burn)')}.
+Landing fuel at <b>${lg.dest}</b>: <b>${fmt0(a.landingFuelDesired)} lb</b> (pilot request).
+Next leg (${(r.legAnalyses[a.i+1] && r.legAnalyses[a.i+1].leg.origin) || lg.dest} → ${(r.legAnalyses[a.i+1] && r.legAnalyses[a.i+1].leg.dest) || '?'}) departure fuel: <b>${fmt0(a.nextLegDeparture)} lb</b> (${fmt0(a.forwardNeed)} lb burn + ${fmt0(a.nextLanding)} lb landing fuel desired).
+Fuel to upload at <b>${lg.dest}</b>: <b>${fmt0(a.uploadNeededAtDest)} lb</b> (${fmt0(a.nextLegDeparture)} − ${fmt0(a.landingFuelDesired)}).
 
 <div class="calc">Origin fuel temp: ${lg.tempOrigin}°C → density = ${originDens} lb/gal
 Dest fuel temp:   ${lg.tempDest}°C → density = ${destDens} lb/gal
+Baseline origin fuel: ${fmt0(a.departureFuelBaseline)} lb → ${fmt(a.departureFuelBaseline/a.densO)} gal × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.baseOriginCost)}
 
-OPTION A — TANKER from ${lg.origin}:
-  Extra fuel to carry: ${fmt0(a.fuelNeededAtDest)} lb
-  Tankering burn penalty (${(r.penaltyPct*100).toFixed(1)}%): +${fmt0(a.tankerPenaltyBurn)} lb
-  Total extra to buy at origin: ${fmt0(a.extraTankeredLbs)} lb
-  Gallons at ${originDens} lb/gal: ${fmt(a.tankerGallonsExtra)} gal
-  Extra fuel cost: ${fmt(a.tankerGallonsExtra)} × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.tankerCostExtra)}
-  Destination fees paid (no fuel purchase there): ${fmt$(a.destFeesIfNoBuy)}
+OPTION A — TANKER from ${lg.origin} (pre-buy the destination upload at origin):
+  Extra fuel needed at dest: ${fmt0(a.uploadNeededAtDest)} lb
+  Tanker burn penalty (${(r.penaltyPct*100).toFixed(1)}%): +${fmt0(a.tankerPenaltyBurn)} lb
+  Total extra to buy at origin: ${fmt0(a.extraTankeredLbs)} lb → ${fmt(a.tankerGallonsExtra)} gal × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.tankerCostExtra)}
+  Baseline origin fuel: ${fmt$(a.baseOriginCost)}
+  Destination fees (no purchase there): ${fmt$(a.destFeesIfNoBuy)}
   → Option A total: ${fmt$(a.totalTankerLegCost)}
 
-OPTION B — BUY at ${lg.dest}:
-  Fuel to purchase: ${fmt0(a.destBuyLbs)} lb
-  Gallons at ${destDens} lb/gal: ${fmt(a.destGallons)} gal
-  Fuel cost: ${fmt(a.destGallons)} × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
+OPTION B — BUY at ${lg.dest} (upload after landing):
+  Fuel to purchase at dest: ${fmt0(a.destBuyLbs)} lb → ${fmt(a.destGallons)} gal × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
   Waiver threshold: ${fmt0(a.minGalToWaive)} gal — dest uplift ${fmt(a.destGallons)} gal ${a.destWaiverMet_full ? '≥ threshold → waivable fees credited' : '< threshold → waivable fees NOT credited'}
-  Destination fees applied to Option B: ${fmt$(a.destFeesIfBuy)}
+  Destination fees applied: ${fmt$(a.destFeesIfBuy)}
+  Baseline origin fuel: ${fmt$(a.baseOriginCost)}
   → Option B total: ${fmt$(a.totalBuyLegCost)}
 
 DELTA (Option B − Option A) = ${fmt$(a.savings)}</div>
 
 <b>Plan for this leg:</b>
-  Departure fuel from ${lg.origin}: <b>${fmt0(a.departureFuel)} lb</b>
-  Loading fuel at ${lg.dest}: <b>${fmt0(a.loadingFuelAtDest)} lb</b> (${fmt(a.destGallonsPurchased)} gal)
-  Max fuel used for this leg: <b>${fmt0(a.legMaxFuel)} lb</b>
-  Waiver threshold: <b>${fmt0(a.minGalToWaive)} gal</b>
-  Waivable fee savings included: <b>${a.destWaiverApplied ? 'YES' : 'NO'}</b>
+  Load at ${lg.origin}: <b>${fmt0(a.departureFuel)} lb</b> (departure fuel)
+  Burn on ${lg.origin} → ${lg.dest}: ${fmt0(lg.fuelRequired)} lb
+  Land at ${lg.dest} with: <b>${fmt0(a.departureFuel - lg.fuelRequired)} lb</b>
+  Upload at ${lg.dest}: <b>${fmt0(a.loadingFuelAtDest)} lb</b>${a.loadingFuelAtDest > 0 ? ` (${fmt(a.destGallonsPurchased)} gal)` : ''}
+  Depart ${lg.dest} with: <b>${fmt0(a.departureFuel - lg.fuelRequired + a.loadingFuelAtDest)} lb</b>
 ${a.capped ? '\n<b style="color:#b91c1c;">Note: capped by per-leg max fuel load; partial fuel is purchased at destination.</b>' : ''}
 `;
     }
@@ -671,10 +757,12 @@ function buildPdfHtml(data, variant) {
     const recColor = a.recommendation === 'TANKER' ? '#0b5cd8' : (a.recommendation === 'BUY' ? '#047857' : '#64748b');
     const numTd = `padding:8px 10px; border-bottom:1px solid #e3e7ed; text-align:right; ${MONO} font-size:11px;`;
     const txtTd = `padding:8px 10px; border-bottom:1px solid #e3e7ed; text-align:left; font-size:11px;`;
+    const landingActual = a.departureFuel - a.leg.fuelRequired;
     return `<tr>
       <td style="${txtTd}"><b>${a.i+1}</b></td>
       <td style="${txtTd}"><b>${a.leg.origin}</b> → <b>${a.leg.dest}</b></td>
       <td style="${numTd}"><b>${fmt0(a.departureFuel)} lb</b></td>
+      <td style="${numTd}">${fmt0(landingActual)} lb</td>
       <td style="${numTd}">${fmt0(a.loadingFuelAtDest)} lb</td>
       <td style="${txtTd} color:${recColor}; font-weight:700;">${a.recommendation}${a.capped?' (cap)':''}</td>
     </tr>`;
@@ -688,6 +776,7 @@ function buildPdfHtml(data, variant) {
         <th style="${thStyle}">Leg</th>
         <th style="${thStyle}">Route</th>
         <th style="${thNum}">Departure Fuel</th>
+        <th style="${thNum}">Landing Fuel</th>
         <th style="${thNum}">Loading at Dest</th>
         <th style="${thStyle}">Action</th>
       </tr></thead>
@@ -700,10 +789,12 @@ function buildPdfHtml(data, variant) {
     const recColor = a.recommendation === 'TANKER' ? '#0b5cd8' : (a.recommendation === 'BUY' ? '#047857' : '#64748b');
     const numTd = `padding:5px 6px; border-bottom:1px solid #e3e7ed; text-align:right; ${MONO} font-size:10px;`;
     const txtTd = `padding:5px 6px; border-bottom:1px solid #e3e7ed; text-align:left; font-size:10px;`;
+    const landingActual = a.departureFuel - a.leg.fuelRequired;
     return `<tr>
       <td style="${txtTd}">${a.i+1}</td>
       <td style="${txtTd}"><b>${a.leg.origin}</b> → <b>${a.leg.dest}</b></td>
       <td style="${numTd}">${fmt0(a.departureFuel)}</td>
+      <td style="${numTd}">${fmt0(landingActual)}</td>
       <td style="${numTd}">${fmt0(a.loadingFuelAtDest)}</td>
       <td style="${numTd}">$${a.leg.priceOrigin.toFixed(2)}</td>
       <td style="${numTd}">${a.leg.priceDest?'$'+a.leg.priceDest.toFixed(2):'—'}</td>
@@ -717,6 +808,7 @@ function buildPdfHtml(data, variant) {
         <th style="${thStyle}">Leg</th>
         <th style="${thStyle}">Route</th>
         <th style="${thNum}">Dep. Fuel (lb)</th>
+        <th style="${thNum}">Land. Fuel (lb)</th>
         <th style="${thNum}">Load @ Dest (lb)</th>
         <th style="${thNum}">Origin $/gal</th>
         <th style="${thNum}">Dest $/gal</th>
@@ -736,41 +828,41 @@ function buildPdfHtml(data, variant) {
     const recTag = `<span style="display:inline-block; padding:2px 8px; border-radius:3px; font-weight:700; font-size:9.5px; background:${recBg}; color:${recFg}; margin-left:6px; vertical-align:middle;">${recLabel}</span>`;
 
     let body = '';
-    if (a.isLast && a.fuelNeededAtDest === 0) {
-      body = `<div style="font-size:10.5px; line-height:1.5;">Final leg with no forward-fuel requirement. Depart <b>${lg.origin}</b> with <b>${fmt0(a.departureFuel)} lb</b>.</div>`;
+    if (a.isLast || a.uploadNeededAtDest === 0) {
+      body = `<div style="font-size:10.5px; line-height:1.5;">${a.isLast ? 'Final leg' : `No fuel purchase needed at ${lg.dest}`} — no tankering decision. Depart <b>${lg.origin}</b> with <b>${fmt0(a.departureFuel)} lb</b> (${fmt0(lg.fuelRequired)} lb burn + ${fmt0(a.landingFuelDesired)} lb landing fuel desired). Land at <b>${lg.dest}</b> with <b>${fmt0(a.landingFuelDesired)} lb</b>.</div>`;
     } else {
       const originDens = a.densO.toFixed(3);
       const destDens = a.densD.toFixed(3);
       const calcBlock = `<div style="${MONO} font-size:9.5px; background:#ffffff; padding:8px 10px; border-radius:3px; ${B} margin:6px 0; white-space:pre-wrap; line-height:1.5;">Origin fuel temp: ${lg.tempOrigin}°C → density = ${originDens} lb/gal
 Dest fuel temp:   ${lg.tempDest}°C → density = ${destDens} lb/gal
+Baseline origin fuel: ${fmt0(a.departureFuelBaseline)} lb → ${fmt(a.departureFuelBaseline/a.densO)} gal × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.baseOriginCost)}
 
-OPTION A — TANKER from ${lg.origin}:
-  Extra fuel to carry: ${fmt0(a.fuelNeededAtDest)} lb
-  Tankering burn penalty (${(r.penaltyPct*100).toFixed(1)}%): +${fmt0(a.tankerPenaltyBurn)} lb
-  Total extra to buy at origin: ${fmt0(a.extraTankeredLbs)} lb
-  Gallons at ${originDens} lb/gal: ${fmt(a.tankerGallonsExtra)} gal
-  Extra fuel cost: ${fmt(a.tankerGallonsExtra)} × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.tankerCostExtra)}
+OPTION A — TANKER from ${lg.origin} (pre-buy the dest upload at origin):
+  Extra fuel needed at ${lg.dest}: ${fmt0(a.uploadNeededAtDest)} lb
+  Tanker burn penalty (${(r.penaltyPct*100).toFixed(1)}%): +${fmt0(a.tankerPenaltyBurn)} lb
+  Total extra to buy at origin: ${fmt0(a.extraTankeredLbs)} lb → ${fmt(a.tankerGallonsExtra)} gal × $${lg.priceOrigin.toFixed(2)} = ${fmt$(a.tankerCostExtra)}
   Destination fees paid (no fuel purchase there): ${fmt$(a.destFeesIfNoBuy)}
-  → Option A total: ${fmt$(a.totalTankerLegCost)}
+  → Option A total: baseline ${fmt$(a.baseOriginCost)} + extra ${fmt$(a.tankerCostExtra)} + fees ${fmt$(a.destFeesIfNoBuy)} = ${fmt$(a.totalTankerLegCost)}
 
-OPTION B — BUY at ${lg.dest}:
-  Fuel to purchase: ${fmt0(a.destBuyLbs)} lb
-  Gallons at ${destDens} lb/gal: ${fmt(a.destGallons)} gal
-  Fuel cost: ${fmt(a.destGallons)} × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
+OPTION B — BUY at ${lg.dest} (upload after landing):
+  Fuel to purchase: ${fmt0(a.destBuyLbs)} lb → ${fmt(a.destGallons)} gal × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
   Waiver threshold: ${fmt0(a.minGalToWaive)} gal — dest uplift ${fmt(a.destGallons)} gal ${a.destWaiverMet_full ? '≥ threshold → waivable fees credited' : '< threshold → waivable fees NOT credited'}
   Destination fees applied to Option B: ${fmt$(a.destFeesIfBuy)}
-  → Option B total: ${fmt$(a.totalBuyLegCost)}
+  → Option B total: baseline ${fmt$(a.baseOriginCost)} + dest ${fmt$(a.buyDestCost)} + fees ${fmt$(a.destFeesIfBuy)} = ${fmt$(a.totalBuyLegCost)}
 
 DELTA (Option B − Option A) = ${fmt$(a.savings)}</div>`;
 
+      const landingActual = a.departureFuel - lg.fuelRequired;
+      const departureNext = landingActual + a.loadingFuelAtDest;
       const planSummary = `<div style="font-size:10.5px; line-height:1.6; margin:6px 0; padding:6px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px;"><b>Plan for this leg:</b><br>
-                &bull; Departure fuel from ${lg.origin}: <b>${fmt0(a.departureFuel)} lb</b><br>
-                &bull; Loading fuel at ${lg.dest}: <b>${fmt0(a.loadingFuelAtDest)} lb</b> (${fmt(a.destGallonsPurchased)} gal)<br>
-                &bull; Max fuel used for this leg: <b>${fmt0(a.legMaxFuel)} lb</b><br>
-                &bull; Landing fuel desired: <b>${fmt0(a.landingFuelDesired)} lb</b><br>
-                &bull; Waiver threshold: <b>${fmt0(a.minGalToWaive)} gal</b> — Waivable savings applied: <b>${a.destWaiverApplied ? 'YES' : 'NO'}</b>
+                &bull; Load at ${lg.origin}: <b>${fmt0(a.departureFuel)} lb</b>${a.recommendation === 'TANKER' ? ` (${fmt0(a.departureFuelBaseline)} baseline + ${fmt0(a.extraTankeredLbs)} tankered)` : ''}<br>
+                &bull; Burn on ${lg.origin} → ${lg.dest}: ${fmt0(lg.fuelRequired)} lb<br>
+                &bull; Land at ${lg.dest}: <b>${fmt0(landingActual)} lb</b> (identity check: ${fmt0(a.departureFuel)} − ${fmt0(lg.fuelRequired)} = ${fmt0(landingActual)})<br>
+                &bull; Upload at ${lg.dest}: <b>${fmt0(a.loadingFuelAtDest)} lb</b>${a.loadingFuelAtDest > 0 ? ` (${fmt(a.destGallonsPurchased)} gal)` : ''}<br>
+                &bull; Depart ${lg.dest}: <b>${fmt0(departureNext)} lb</b><br>
+                &bull; Max fuel used for this leg: <b>${fmt0(a.legMaxFuel)} lb</b> — Waivable savings applied: <b>${a.destWaiverApplied ? 'YES' : 'NO'}</b>
               </div>`;
-      body = `<div style="font-size:10.5px; line-height:1.5;">Fuel needed at ${lg.dest} arrival: <b>${fmt0(a.fuelNeededAtDest)} lb</b>.</div>
+      body = `<div style="font-size:10.5px; line-height:1.5;">Fuel to upload at ${lg.dest}: <b>${fmt0(a.uploadNeededAtDest)} lb</b> (next-leg departure ${fmt0(a.nextLegDeparture)} lb − landing fuel ${fmt0(a.landingFuelDesired)} lb).</div>
               ${calcBlock}
               ${planSummary}
               ${a.capped ? '<div style="font-size:10.5px; color:#b91c1c;"><b>Note: capped by per-leg max fuel load; partial fuel is purchased at destination.</b></div>' : ''}`;
@@ -784,15 +876,20 @@ DELTA (Option B − Option A) = ${fmt$(a.savings)}</div>`;
   // ===== SIMPLIFIED per-leg fuel summary block =====
   const simpleFuelBlocks = r.legAnalyses.map(a => {
     const recColor = a.recommendation === 'TANKER' ? '#0b5cd8' : (a.recommendation === 'BUY' ? '#047857' : '#64748b');
+    const landingActual = a.departureFuel - a.leg.fuelRequired;
     return `<div style="background:#f8fafc; border-left:4px solid ${recColor}; padding:10px 14px; border-radius:4px; margin:8px 0; page-break-inside:avoid;">
       <div style="font-size:13px; font-weight:700; color:${recColor}; margin-bottom:6px;">Leg ${a.i+1}: ${a.leg.origin} → ${a.leg.dest} · ${a.recommendation}${a.capped?' (capped)':''}</div>
       <table style="width:100%; font-size:11px; border-collapse:collapse;">
         <tr>
-          <td style="padding:4px 8px; color:#64748b; width:60%;">Departure fuel (load at ${a.leg.origin})</td>
+          <td style="padding:4px 8px; color:#64748b; width:60%;">Load at ${a.leg.origin} (departure fuel)</td>
           <td style="padding:4px 8px; text-align:right; ${MONO} font-weight:700;">${fmt0(a.departureFuel)} lb</td>
         </tr>
         <tr>
-          <td style="padding:4px 8px; color:#64748b;">Loading fuel at ${a.leg.dest}</td>
+          <td style="padding:4px 8px; color:#64748b;">Land at ${a.leg.dest} (landing fuel)</td>
+          <td style="padding:4px 8px; text-align:right; ${MONO}">${fmt0(landingActual)} lb</td>
+        </tr>
+        <tr>
+          <td style="padding:4px 8px; color:#64748b;">Upload at ${a.leg.dest}</td>
           <td style="padding:4px 8px; text-align:right; ${MONO} font-weight:700;">${fmt0(a.loadingFuelAtDest)} lb${a.loadingFuelAtDest > 0 ? ` (${fmt(a.destGallonsPurchased)} gal)` : ''}</td>
         </tr>
       </table>

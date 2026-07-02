@@ -231,9 +231,9 @@
           <input type="number" class="leg-max-fuel" min="0" step="1" required />
           <span class="sub">Payload/runway/perf limit for this leg.</span>
         </label>
-        <label>Landing Fuel Desired (lb)
-          <input type="number" class="landing-fuel-desired" min="0" step="10" value="0" />
-          <span class="sub">Extra fuel you want on the ground at destination.</span>
+        <label>Landing Fuel Desired (lb) <span class="req">*</span>
+          <input type="number" class="landing-fuel-desired" min="0" step="10" placeholder="e.g., 2000" required />
+          <span class="sub">Fuel on board at touchdown. Last leg should be ≥ minimum reserve.</span>
         </label>
       </div>
       <div class="grid grid-2">
@@ -253,6 +253,7 @@
         <div class="airport-side-header">
           <b class="origin-code">Origin</b>
           <div class="airport-actions">
+            <label class="home-base-toggle"><input type="checkbox" class="is-home-origin"/> Home base?</label>
             <button type="button" class="btn btn-mini lookup-origin">Lookup Prices</button>
             <button type="button" class="btn btn-mini weather-origin">Get weather</button>
           </div>
@@ -296,6 +297,7 @@
         <div class="airport-side-header">
           <b class="dest-code">Destination</b>
           <div class="airport-actions">
+            <label class="home-base-toggle"><input type="checkbox" class="is-home-dest"/> Home base?</label>
             <button type="button" class="btn btn-mini lookup-dest">Lookup Prices</button>
             <button type="button" class="btn btn-mini weather-dest">Get weather</button>
           </div>

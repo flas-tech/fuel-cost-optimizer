@@ -25,139 +25,231 @@
   </div>
   <div class="header-actions">
     <button class="btn btn-ghost" id="btn-load">Load</button>
-    <button class="btn btn-ghost" id="btn-save">Save</button>
+    <button class="btn btn-ghost" id="btn-save-header">Save</button>
     <button class="btn btn-ghost" id="btn-reset">Reset</button>
   </div>
 </header>
 
+<!-- WIZARD PROGRESS STEPPER -->
+<nav class="stepper" aria-label="Wizard progress">
+  <ol class="stepper-list">
+    <li class="step-pill active" data-step="1"><span class="step-num">1</span><span class="step-label">Trip</span></li>
+    <li class="step-pill" data-step="2"><span class="step-num">2</span><span class="step-label">Aircraft</span></li>
+    <li class="step-pill" data-step="3"><span class="step-num">3</span><span class="step-label">Route</span></li>
+    <li class="step-pill" data-step="4"><span class="step-num">4</span><span class="step-label">Fuel &amp; Fees</span></li>
+    <li class="step-pill" data-step="5"><span class="step-num">5</span><span class="step-label">Results</span></li>
+  </ol>
+</nav>
+
 <main>
-  <!-- TRIP HEADER -->
-  <section class="card">
-    <h2>Trip Information</h2>
-    <div class="grid grid-4">
-      <label>Trip Number / Name
-        <input type="text" id="trip-name" placeholder="e.g., N123AB-2026-07-02" />
-      </label>
-      <label>Date
-        <input type="date" id="trip-date" />
-      </label>
-      <label>Pilot in Command
-        <input type="text" id="pilot" placeholder="Full name / initials" />
-      </label>
-      <label>Second in Command
-        <input type="text" id="copilot" placeholder="Full name / initials" />
-      </label>
-    </div>
-    <div class="grid grid-3">
-      <label>Aircraft Tail Number
-        <input type="text" id="tail" placeholder="e.g., N123AB" />
-      </label>
-      <label>Aircraft Type
-        <input type="text" id="ac-type" placeholder="e.g., C560XL" />
-      </label>
-      <label>Fuel Type
-        <select id="fuel-type">
-          <option value="JETA" data-density="6.71" selected>Jet A (6.71 lb/gal @ 15°C)</option>
-          <option value="JETA1" data-density="6.71">Jet A-1 (6.71 lb/gal @ 15°C)</option>
-          <option value="JETB" data-density="6.53">Jet B (6.53 lb/gal @ 15°C)</option>
-          <option value="100LL" data-density="6.01">100LL Avgas (6.01 lb/gal @ 15°C)</option>
-          <option value="UL94" data-density="6.02">UL94 (6.02 lb/gal @ 15°C)</option>
-          <option value="MOGAS" data-density="6.15">Mogas (6.15 lb/gal @ 15°C)</option>
-          <option value="SAF" data-density="6.66">SAF Blend (6.66 lb/gal @ 15°C)</option>
-        </select>
-      </label>
-    </div>
-  </section>
 
-  <!-- LEGS -->
-  <section class="card">
-    <div class="section-header">
-      <h2>Flight Legs</h2>
-      <div>
-        <button class="btn btn-primary" id="btn-add-leg">+ Add Leg</button>
+  <!-- STEP 1 : TRIP -->
+  <section class="wizard-step active" data-step="1" id="step-1">
+    <div class="card wizard-card">
+      <div class="step-heading">
+        <span class="step-badge">Step 1 of 5</span>
+        <h2>Trip Information</h2>
+        <p class="step-desc">Basic identifiers for this trip. Fields marked <span class="req-dot" aria-hidden="true">*</span> are required.</p>
+      </div>
+      <div class="grid grid-2">
+        <label>Trip Number / Name <span class="req">*</span>
+          <input type="text" id="trip-name" placeholder="e.g., N123AB-2026-07-02" required />
+          <span class="err-msg" data-err-for="trip-name"></span>
+        </label>
+        <label>Date <span class="req">*</span>
+          <input type="date" id="trip-date" required />
+          <span class="err-msg" data-err-for="trip-date"></span>
+        </label>
+      </div>
+      <div class="grid grid-2">
+        <label>Pilot in Command <span class="req">*</span>
+          <input type="text" id="pilot" placeholder="Full name / initials" required />
+          <span class="err-msg" data-err-for="pilot"></span>
+        </label>
+        <label>Second in Command
+          <input type="text" id="copilot" placeholder="Optional" />
+        </label>
+      </div>
+      <div class="grid grid-3">
+        <label>Aircraft Tail Number <span class="req">*</span>
+          <input type="text" id="tail" placeholder="e.g., N123AB" required />
+          <span class="err-msg" data-err-for="tail"></span>
+        </label>
+        <label>Aircraft Type <span class="req">*</span>
+          <input type="text" id="ac-type" placeholder="e.g., C560XL" required />
+          <span class="err-msg" data-err-for="ac-type"></span>
+        </label>
+        <label>Fuel Type <span class="req">*</span>
+          <select id="fuel-type">
+            <option value="JETA" data-density="6.71" selected>Jet A (6.71 lb/gal @ 15°C)</option>
+            <option value="JETA1" data-density="6.71">Jet A-1 (6.71 lb/gal @ 15°C)</option>
+            <option value="JETB" data-density="6.53">Jet B (6.53 lb/gal @ 15°C)</option>
+            <option value="100LL" data-density="6.01">100LL Avgas (6.01 lb/gal @ 15°C)</option>
+            <option value="UL94" data-density="6.02">UL94 (6.02 lb/gal @ 15°C)</option>
+            <option value="MOGAS" data-density="6.15">Mogas (6.15 lb/gal @ 15°C)</option>
+            <option value="SAF" data-density="6.66">SAF Blend (6.66 lb/gal @ 15°C)</option>
+          </select>
+        </label>
+      </div>
+      <div class="wizard-nav">
+        <div></div>
+        <button class="btn btn-primary btn-next" data-next="2">Next: Aircraft →</button>
       </div>
     </div>
-    <p class="hint"><b>Max fuel load is per leg</b> (payload, runway, or performance limits change by leg). <b>Fuel prices are manually entered</b> — use <b>Lookup Prices</b> to open live FBO price sites, then type the price you were quoted. Click <b>Get weather</b> to pull current METAR temperature from Aviation Weather Center for that airport; all fetched values remain editable.</p>
-    <div id="legs-container"></div>
   </section>
 
-  <!-- CONSTRAINTS -->
-  <section class="card">
-    <h2>Aircraft Constraints</h2>
-    <p class="hint">These constraints apply to the whole trip. Max fuel load is set <b>per leg</b> inside each leg below.</p>
-    <div class="grid grid-3">
-      <label>Minimum Reserve Fuel (lb)
-        <input type="number" id="min-reserve" value="0" min="0" step="1" />
-        <span class="sub">Fuel that must remain on landing beyond leg burn.</span>
-      </label>
-      <label>Tankering Burn Penalty (%)
-        <input type="number" id="tanker-penalty" value="3" min="0" max="20" step="0.1" />
-        <span class="sub">Extra fuel burn per leg for carrying extra weight. ~3% is typical.</span>
-      </label>
-      <label>Default Max Fuel Load (lb)
-        <input type="number" id="default-max-fuel" value="14620" min="0" step="1" />
-        <span class="sub">Prefills the per-leg max fuel field on new legs.</span>
-      </label>
-    </div>
-  </section>
-
-  <!-- RESULTS -->
-  <section class="card" id="results-card">
-    <div class="section-header">
-      <h2>Optimization Results</h2>
-      <div>
-        <button class="btn btn-primary" id="btn-calc">Calculate</button>
-        <button class="btn btn-accent" id="btn-pdf">Export PDF</button>
+  <!-- STEP 2 : AIRCRAFT / CONSTRAINTS -->
+  <section class="wizard-step" data-step="2" id="step-2">
+    <div class="card wizard-card">
+      <div class="step-heading">
+        <span class="step-badge">Step 2 of 5</span>
+        <h2>Aircraft Constraints</h2>
+        <p class="step-desc">Trip-wide defaults. The <b>Default Max Fuel Load</b> prefills each leg — you'll be able to override it per leg later.</p>
+      </div>
+      <div class="grid grid-3">
+        <label>Default Max Fuel Load — lb <span class="req">*</span>
+          <input type="number" id="default-max-fuel" value="14620" min="0" step="1" required />
+          <span class="sub">Prefills the per-leg max fuel field on new legs.</span>
+          <span class="err-msg" data-err-for="default-max-fuel"></span>
+        </label>
+        <label>Minimum Reserve Fuel — lb
+          <input type="number" id="min-reserve" value="0" min="0" step="1" />
+          <span class="sub">Fuel remaining on landing beyond leg burn.</span>
+        </label>
+        <label>Tankering Burn Penalty — %
+          <input type="number" id="tanker-penalty" value="3" min="0" max="20" step="0.1" />
+          <span class="sub">Extra burn per leg from carrying weight. ~3% is typical.</span>
+        </label>
+      </div>
+      <div class="wizard-nav">
+        <button class="btn btn-ghost btn-prev" data-prev="1">← Back</button>
+        <button class="btn btn-primary btn-next" data-next="3">Next: Route →</button>
       </div>
     </div>
-    <div id="results"></div>
   </section>
+
+  <!-- STEP 3 : ROUTE (origins & destinations for each leg) -->
+  <section class="wizard-step" data-step="3" id="step-3">
+    <div class="card wizard-card">
+      <div class="step-heading">
+        <span class="step-badge">Step 3 of 5</span>
+        <h2>Route — Legs Origin &amp; Destination</h2>
+        <p class="step-desc">Add every leg of the trip. Enter the ICAO/FAA codes only — you'll fill in fuel and fees on the next step.</p>
+      </div>
+      <div id="route-container" class="route-list"></div>
+      <div class="route-actions">
+        <button class="btn btn-secondary" id="btn-add-route">+ Add Another Leg</button>
+      </div>
+      <div class="wizard-nav">
+        <button class="btn btn-ghost btn-prev" data-prev="2">← Back</button>
+        <button class="btn btn-primary btn-next" data-next="4">Next: Fuel &amp; Fees →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 4 : PER-LEG FUEL / FEE DETAILS -->
+  <section class="wizard-step" data-step="4" id="step-4">
+    <div class="card wizard-card">
+      <div class="step-heading">
+        <span class="step-badge">Step 4 of 5</span>
+        <h2>Fuel &amp; Fees — Per Leg</h2>
+        <p class="step-desc">For each leg: enter estimated burn, max fuel this leg, minimum-gallons waiver threshold, plus prices &amp; fees at origin and destination. Click <b>Get weather</b> to pull current METAR temperature; all values remain editable.</p>
+      </div>
+      <div id="legs-container"></div>
+      <div class="wizard-nav">
+        <button class="btn btn-ghost btn-prev" data-prev="3">← Back</button>
+        <button class="btn btn-primary btn-next" data-next="5" id="btn-goto-results">Next: Results →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 5 : RESULTS -->
+  <section class="wizard-step" data-step="5" id="step-5">
+    <div class="card wizard-card">
+      <div class="step-heading">
+        <span class="step-badge">Step 5 of 5</span>
+        <h2>Optimization Results</h2>
+        <p class="step-desc">Review the per-leg tanker vs. buy recommendation. Then save the trip or export a PDF report.</p>
+      </div>
+      <div class="results-actions">
+        <button class="btn btn-primary" id="btn-calc">↻ Recalculate</button>
+        <button class="btn btn-secondary" id="btn-save-trip">💾 Save Trip</button>
+        <div class="pdf-group">
+          <button class="btn btn-accent" id="btn-pdf-simple" title="Departure &amp; loading fuel per leg only">🖨 Print — Simplified</button>
+          <button class="btn btn-accent" id="btn-pdf-detailed" title="Full calculations and explanations">🖨 Print — Detailed</button>
+        </div>
+      </div>
+      <div id="results"></div>
+      <div class="wizard-nav">
+        <button class="btn btn-ghost btn-prev" data-prev="4">← Back</button>
+        <div></div>
+      </div>
+    </div>
+  </section>
+
 </main>
 
 <footer>
   <p>Fuel Cost Optimizer · <a href="https://github.com/flas-tech/fuel-cost-optimizer" id="repo-link" target="_blank" rel="noopener">GitHub</a> · Densities per ASTM D1655 / CAN 2-3, 25-M82 at 15°C.</p>
 </footer>
 
-<!-- Leg template -->
+<!-- Route (Step 3) item template - just origin/dest -->
+<template id="route-template">
+  <div class="route-item" data-index="">
+    <div class="route-item-num">Leg <span class="route-num"></span></div>
+    <div class="route-item-body">
+      <label>Origin ICAO/FAA <span class="req">*</span>
+        <input type="text" class="route-origin airport" placeholder="e.g., KJUP" maxlength="5" required />
+      </label>
+      <div class="route-arrow" aria-hidden="true">→</div>
+      <label>Destination ICAO/FAA <span class="req">*</span>
+        <input type="text" class="route-dest airport" placeholder="e.g., KTEB" maxlength="5" required />
+      </label>
+      <button class="btn btn-ghost btn-remove-route" title="Remove leg" type="button">✕</button>
+    </div>
+  </div>
+</template>
+
+<!-- Leg (Step 4) template - full fuel/fee details, populated from route -->
 <template id="leg-template">
   <div class="leg" data-index="">
     <div class="leg-header">
-      <h3>Leg <span class="leg-num"></span></h3>
-      <button class="btn btn-ghost btn-remove" title="Remove leg">✕</button>
+      <div>
+        <span class="leg-num-badge">Leg <span class="leg-num"></span></span>
+        <span class="leg-route"><b class="origin-code">Origin</b> <span class="leg-arrow">→</span> <b class="dest-code">Destination</b></span>
+      </div>
     </div>
 
-    <div class="grid grid-4">
-      <label>Origin ICAO/FAA
-        <input type="text" class="airport airport-origin" placeholder="e.g., KJUP" maxlength="5" />
-      </label>
-      <label>Destination ICAO/FAA
-        <input type="text" class="airport airport-dest" placeholder="e.g., KTEB" maxlength="5" />
-      </label>
-      <label>Fuel Required for Leg (lb)
-        <input type="number" class="fuel-required" min="0" step="10" placeholder="e.g., 3200" />
-        <span class="sub">Estimated burn for this leg.</span>
-      </label>
-      <label>Origin FBO
-        <input type="text" class="fbo-origin" placeholder="FBO name (optional)" />
-      </label>
-    </div>
-
-    <div class="grid grid-3">
-      <label>Max Fuel Load — this leg (lb)
-        <input type="number" class="leg-max-fuel" min="0" step="1" placeholder="e.g., 14620" />
-        <span class="sub">Payload/runway/perf limit for this leg. Overridable.</span>
-      </label>
-      <label>Min Fuel Purchase to Waive Fee (gal)
-        <input type="number" class="leg-min-gal-waive" min="0" step="1" value="0" />
-        <span class="sub">Waivable dest fees only count as savings if the dest uplift ≥ this many gallons.</span>
-      </label>
-      <label>&nbsp;
-        <span class="sub" style="padding-top:6px; display:inline-block;">Set to 0 to always credit waivable fees when buying at destination.</span>
-      </label>
+    <div class="leg-section">
+      <h4 class="leg-section-title">Fuel Requirements</h4>
+      <div class="grid grid-3">
+        <label>Fuel Required — burn for leg (lb) <span class="req">*</span>
+          <input type="number" class="fuel-required" min="0" step="10" placeholder="e.g., 3200" required />
+          <span class="sub">Estimated burn for this leg.</span>
+        </label>
+        <label>Max Fuel Load — this leg (lb) <span class="req">*</span>
+          <input type="number" class="leg-max-fuel" min="0" step="1" required />
+          <span class="sub">Payload/runway/perf limit for this leg.</span>
+        </label>
+        <label>Landing Fuel Desired (lb)
+          <input type="number" class="landing-fuel-desired" min="0" step="10" value="0" />
+          <span class="sub">Extra fuel you want on the ground at destination.</span>
+        </label>
+      </div>
+      <div class="grid grid-2">
+        <label>Min Fuel Purchase to Waive Fee (gal)
+          <input type="number" class="leg-min-gal-waive" min="0" step="1" value="0" />
+          <span class="sub">Waivable dest fees credit only if dest uplift ≥ this many gallons. 0 = always credit.</span>
+        </label>
+        <label>&nbsp;
+          <span class="sub" style="padding-top:6px;display:inline-block;">The optimizer will subtract the tankered fuel from what's purchased at destination.</span>
+        </label>
+      </div>
     </div>
 
     <div class="airport-block">
-      <div class="airport-side">
+      <!-- ORIGIN side -->
+      <div class="airport-side airport-origin-side">
         <div class="airport-side-header">
           <b class="origin-code">Origin</b>
           <div class="airport-actions">
@@ -165,9 +257,12 @@
             <button type="button" class="btn btn-mini weather-origin">Get weather</button>
           </div>
         </div>
+        <label class="full">Origin FBO
+          <input type="text" class="fbo-origin" placeholder="FBO name (optional)" />
+        </label>
         <div class="grid grid-3 airport-inputs">
-          <label>Retail Fuel Price ($/gal) — manual
-            <input type="number" class="fuel-price-origin" step="0.01" min="0" placeholder="0.00" />
+          <label>Retail Fuel Price ($/gal) — manual <span class="req">*</span>
+            <input type="number" class="fuel-price-origin" step="0.01" min="0" placeholder="0.00" required />
           </label>
           <label>Fuel Temperature (°C)
             <input type="number" class="fuel-temp-origin" step="0.1" value="15" />
@@ -178,7 +273,7 @@
           </label>
         </div>
         <div class="fees">
-          <b>Fees at Origin (waivable checkbox waives fee if you buy fuel here)</b>
+          <b>Fees at Origin</b> <span class="fees-hint">— Waivable checkbox = fee waived when you buy fuel here</span>
           <div class="fees-grid grid-fees">
             <label>Ramp Fee ($)<input type="number" class="fee-ramp-o" step="0.01" min="0" value="0"/></label>
             <label class="waiv"><input type="checkbox" class="wv-ramp-o" checked/> Waivable</label>
@@ -196,7 +291,8 @@
         </div>
       </div>
 
-      <div class="airport-side">
+      <!-- DEST side -->
+      <div class="airport-side airport-dest-side">
         <div class="airport-side-header">
           <b class="dest-code">Destination</b>
           <div class="airport-actions">

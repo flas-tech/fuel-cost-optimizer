@@ -77,18 +77,15 @@
         <button class="btn btn-primary" id="btn-add-leg">+ Add Leg</button>
       </div>
     </div>
-    <p class="hint">Enter airports in ICAO (e.g., KJFK) or FAA (e.g., 0B5) format. Click <b>Lookup</b> to open live FBO prices and weather; enter values manually or click <b>Auto-fill</b> to use current METAR temperature.</p>
+    <p class="hint"><b>Max fuel load is per leg</b> (payload, runway, or performance limits change by leg). <b>Fuel prices are manually entered</b> — use <b>Lookup Prices</b> to open live FBO price sites, then type the price you were quoted. Click <b>Get weather</b> to pull current METAR temperature from Aviation Weather Center for that airport; all fetched values remain editable.</p>
     <div id="legs-container"></div>
   </section>
 
   <!-- CONSTRAINTS -->
   <section class="card">
     <h2>Aircraft Constraints</h2>
+    <p class="hint">These constraints apply to the whole trip. Max fuel load is set <b>per leg</b> inside each leg below.</p>
     <div class="grid grid-3">
-      <label>Max Fuel Load per Leg (lb)
-        <input type="number" id="max-fuel" value="14620" min="0" step="1" />
-        <span class="sub">Default 14,620 lb. Override based on flight planning.</span>
-      </label>
       <label>Minimum Reserve Fuel (lb)
         <input type="number" id="min-reserve" value="0" min="0" step="1" />
         <span class="sub">Fuel that must remain on landing beyond leg burn.</span>
@@ -96,6 +93,10 @@
       <label>Tankering Burn Penalty (%)
         <input type="number" id="tanker-penalty" value="3" min="0" max="20" step="0.1" />
         <span class="sub">Extra fuel burn per leg for carrying extra weight. ~3% is typical.</span>
+      </label>
+      <label>Default Max Fuel Load (lb)
+        <input type="number" id="default-max-fuel" value="14620" min="0" step="1" />
+        <span class="sub">Prefills the per-leg max fuel field on new legs.</span>
       </label>
     </div>
   </section>
@@ -141,17 +142,31 @@
       </label>
     </div>
 
+    <div class="grid grid-3">
+      <label>Max Fuel Load — this leg (lb)
+        <input type="number" class="leg-max-fuel" min="0" step="1" placeholder="e.g., 14620" />
+        <span class="sub">Payload/runway/perf limit for this leg. Overridable.</span>
+      </label>
+      <label>Min Fuel Purchase to Waive Fee (gal)
+        <input type="number" class="leg-min-gal-waive" min="0" step="1" value="0" />
+        <span class="sub">Waivable dest fees only count as savings if the dest uplift ≥ this many gallons.</span>
+      </label>
+      <label>&nbsp;
+        <span class="sub" style="padding-top:6px; display:inline-block;">Set to 0 to always credit waivable fees when buying at destination.</span>
+      </label>
+    </div>
+
     <div class="airport-block">
       <div class="airport-side">
         <div class="airport-side-header">
           <b class="origin-code">Origin</b>
           <div class="airport-actions">
             <button type="button" class="btn btn-mini lookup-origin">Lookup Prices</button>
-            <button type="button" class="btn btn-mini weather-origin">Auto-fill Temp</button>
+            <button type="button" class="btn btn-mini weather-origin">Get weather</button>
           </div>
         </div>
         <div class="grid grid-3 airport-inputs">
-          <label>Retail Fuel Price ($/gal)
+          <label>Retail Fuel Price ($/gal) — manual
             <input type="number" class="fuel-price-origin" step="0.01" min="0" placeholder="0.00" />
           </label>
           <label>Fuel Temperature (°C)
@@ -186,14 +201,14 @@
           <b class="dest-code">Destination</b>
           <div class="airport-actions">
             <button type="button" class="btn btn-mini lookup-dest">Lookup Prices</button>
-            <button type="button" class="btn btn-mini weather-dest">Auto-fill Temp</button>
+            <button type="button" class="btn btn-mini weather-dest">Get weather</button>
           </div>
         </div>
         <label class="full">Destination FBO
           <input type="text" class="fbo-dest" placeholder="FBO name (optional)" />
         </label>
         <div class="grid grid-3 airport-inputs">
-          <label>Retail Fuel Price ($/gal)
+          <label>Retail Fuel Price ($/gal) — manual
             <input type="number" class="fuel-price-dest" step="0.01" min="0" placeholder="0.00" />
           </label>
           <label>Fuel Temperature (°C)

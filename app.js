@@ -87,6 +87,13 @@ function addLeg(data) {
 
   $('#legs-container').appendChild(leg);
 
+  // Prefill per-leg max fuel from the trip default so operators aren't forced to re-enter it on every leg.
+  const legMaxFuelEl = leg.querySelector('.leg-max-fuel');
+  if (legMaxFuelEl && !legMaxFuelEl.value) {
+    const def = $('#default-max-fuel');
+    if (def && def.value) legMaxFuelEl.value = def.value;
+  }
+
   if (data) hydrateLeg(leg, data);
 }
 
@@ -133,18 +140,16 @@ async function autoFillWeather(leg, side) {
   const oldTxt = btn.textContent;
   btn.textContent = '…';
   btn.disabled = true;
+  // AWC METAR is keyed by ICAO identifier — no lat/lon lookup needed. We still resolve the
+  // airport so we can show a friendly name in the tooltip, but a missing local record is not fatal.
   const info = await resolveAirport(code);
-  if (!info) {
-    alert(`Airport "${code}" not found. Enter temperature manually.`);
-    btn.textContent = oldTxt; btn.disabled = false; return;
-  }
-  const t = await getCurrentTemperature(info.lat, info.lon);
+  const t = await getCurrentTemperature(code.toUpperCase());
   if (t === null) {
-    alert('Weather fetch failed. Enter temperature manually.');
+    alert(`Weather fetch failed for ${code.toUpperCase()}. AWC METAR may be unreachable (browser CORS). Enter temperature manually.`);
   } else {
     tempField.value = t.toFixed(1);
     tempField.dispatchEvent(new Event('input'));
-    tempField.title = `Auto-filled from Open-Meteo current temperature at ${info.name}`;
+    tempField.title = `Auto-filled from Aviation Weather Center METAR${info ? ' at ' + info.name : ''}`;
     tempField.style.background = '#e6fffa';
   }
   btn.textContent = oldTxt;
@@ -163,6 +168,8 @@ function hydrateLeg(leg, d) {
   set('.fuel-price-dest', d.priceDest);
   set('.fuel-temp-origin', d.tempOrigin);
   set('.fuel-temp-dest', d.tempDest);
+  set('.leg-max-fuel', d.maxFuel);
+  set('.leg-min-gal-waive', d.minGalToWaive);
   ['ramp','handling','landing','facility','overnight','other'].forEach(f => {
     set(`.fee-${f}-o`, d[`fee_${f}_o`] || 0);
     set(`.fee-${f}-d`, d[`fee_${f}_d`] || 0);
@@ -201,6 +208,8 @@ function readLeg(legEl) {
     tempDest: val('.fuel-temp-dest', true),
     densityOrigin: val('.density-origin', true),
     densityDest: val('.density-dest', true),
+    maxFuel: val('.leg-max-fuel', true),
+    minGalToWaive: val('.leg-min-gal-waive', true),
     origFees, destFees
   };
 }
@@ -235,7 +244,7 @@ function calculate() {
   const legEls = Array.from($$('#legs-container .leg'));
   if (legEls.length === 0) { alert('Add at least one leg.'); return; }
 
-  const maxFuel = parseFloat($('#max-fuel').value) || 14620;
+  const defaultMaxFuel = parseFloat($('#default-max-fuel').value) || 14620;
   const minReserve = parseFloat($('#min-reserve').value) || 0;
   const penaltyPct = (parseFloat($('#tanker-penalty').value) || 0) / 100;
   const fuelType = $('#fuel-type').value;
@@ -252,6 +261,11 @@ function calculate() {
     const leg = legs[i];
     const nextLeg = legs[i + 1];
     const isLast = !nextLeg;
+
+    // Per-leg max fuel (fallback to trip default if the leg field is blank).
+    const legMaxFuel = leg.maxFuel > 0 ? leg.maxFuel : defaultMaxFuel;
+    // Per-leg minimum destination-uplift gallons required for waivable fees to count as savings.
+    const minGalToWaive = Math.max(0, leg.minGalToWaive || 0);
 
     // Validate
     if (!leg.origin || !leg.dest) warnings.push(`Leg ${i+1}: missing airport code.`);
@@ -286,10 +300,16 @@ function calculate() {
     const destBuyLbs = fuelNeededAtDest;
     const destGallons = destBuyLbs / densD;
     const buyDestCost = destGallons * (leg.priceDest || 0);
+    // Waiver gating: waivable dest fees are only credited (removed as cost) when the destination
+    // uplift meets the per-leg minimum-gallons threshold. Otherwise the FBO will not honor the
+    // waiver so those fees stay as cost.
+    const destWaiverMet_full = destGallons >= minGalToWaive;
     const originFeesIfNoBuyExtra = 0; // origin fees are paid same way (we still buy leg fuel there — assume yes for simplicity)
     // Actually origin fees are same in both cases IF you always buy leg fuel at origin. So they cancel.
     // The difference is whether DEST waivable fees are waived (buy at dest) or paid (tanker).
-    const destFeesIfBuy = sumFees(leg.destFees, false); // waivable removed
+    const destFeesIfBuy = destWaiverMet_full
+      ? sumFees(leg.destFees, false)   // threshold met: waivable removed
+      : sumFees(leg.destFees, true);   // threshold NOT met: waivable stays
     const destFeeDelta = destFeesIfNoBuy - destFeesIfBuy; // extra fees you PAY if you tanker (didn't buy at dest)
 
     // Skip destination fee delta on the last leg if there's no next fuel purchase decision
@@ -298,45 +318,60 @@ function calculate() {
 
     let totalTankerLegCost, totalBuyLegCost, savings, recommendation, optimalBuyOriginLbs, capped;
 
+    // Post-decision values used in narrative/PDF: what actually gets purchased at destination.
+    let destGallonsPurchased = 0;
+    let destWaiverApplied = false;
+
     if (isLast) {
-      // No forward fuel needed (aside from reserve). Tankering only relevant if minReserve > 0 and prices differ meaningfully.
+      // No forward fuel needed (aside from reserve). Tankering only relevant if minReserve > 0.
       if (minReserve > 0) {
         totalTankerLegCost = tankerCostExtra;
-        totalBuyLegCost = buyDestCost + destFeeDelta * -1 * 0; // n/a
-        savings = buyDestCost - tankerCostExtra; // simple
+        totalBuyLegCost = buyDestCost + destFeesIfBuy;
+        savings = totalBuyLegCost - totalTankerLegCost;
         optimalBuyOriginLbs = savings > 0 ? extraTankeredLbs : 0;
       } else {
         totalTankerLegCost = 0; totalBuyLegCost = 0; savings = 0; optimalBuyOriginLbs = 0;
       }
       recommendation = savings > 5 ? 'TANKER' : (savings < -5 ? 'BUY' : 'NEUTRAL');
       capped = false;
+      if (recommendation !== 'TANKER' && minReserve > 0) {
+        destGallonsPurchased = destGallons;
+        destWaiverApplied = destWaiverMet_full;
+      }
     } else {
-      totalTankerLegCost = tankerCostExtra + destFeesIfNoBuy;  // + dest fees stay
-      totalBuyLegCost = buyDestCost + destFeesIfBuy;             // - dest waivable fees removed
+      totalTankerLegCost = tankerCostExtra + destFeesIfNoBuy;  // dest fees stay (no fuel bought at dest)
+      totalBuyLegCost = buyDestCost + destFeesIfBuy;             // dest waivable removed only if threshold met
       savings = totalBuyLegCost - totalTankerLegCost;
       optimalBuyOriginLbs = savings > 0 ? extraTankeredLbs : 0;
       recommendation = savings > 5 ? 'TANKER' : (savings < -5 ? 'BUY' : 'NEUTRAL');
 
       // Max fuel load constraint — cannot exceed max on takeoff (origin buy total)
-      if (recommendation === 'TANKER' && totalOriginBuyLbs > maxFuel) {
-        // Recompute with capped extra fuel
-        const availableExtra = Math.max(0, maxFuel - leg.fuelRequired);
+      if (recommendation === 'TANKER' && totalOriginBuyLbs > legMaxFuel) {
+        const availableExtra = Math.max(0, legMaxFuel - leg.fuelRequired);
         const tankeredExtraCapped = availableExtra / (1 + penaltyPct);
-        const penaltyCapped = tankeredExtraCapped * penaltyPct;
         const cappedGallonsExtra = availableExtra / densO;
         const cappedCostExtra = cappedGallonsExtra * leg.priceOrigin;
-        const remainingToBuyAtDest = fuelNeededAtDest - tankeredExtraCapped;
+        const remainingToBuyAtDest = Math.max(0, fuelNeededAtDest - tankeredExtraCapped);
         const remainingGal = remainingToBuyAtDest / densD;
         const remainingCost = remainingGal * (leg.priceDest || 0);
-        // Fees: if we bought fuel at dest (even partial), waivable fees waived — assume yes if any purchase
-        const partialDestFees = sumFees(leg.destFees, false);
+        // Waiver applies to the partial dest purchase only if it still meets the threshold.
+        const partialWaiverMet = remainingGal >= minGalToWaive;
+        const partialDestFees = partialWaiverMet
+          ? sumFees(leg.destFees, false)
+          : sumFees(leg.destFees, true);
         totalTankerLegCost = cappedCostExtra + remainingCost + partialDestFees;
         savings = totalBuyLegCost - totalTankerLegCost;
         optimalBuyOriginLbs = tankeredExtraCapped;
         capped = true;
-        warnings.push(`Leg ${i+1}: Max fuel load (${fmt0(maxFuel)} lb) capped tankering; partial fuel at dest.`);
+        destGallonsPurchased = remainingGal;
+        destWaiverApplied = partialWaiverMet;
+        warnings.push(`Leg ${i+1}: Max fuel load (${fmt0(legMaxFuel)} lb) capped tankering; partial fuel at dest.`);
       } else {
         capped = false;
+        if (recommendation !== 'TANKER') {
+          destGallonsPurchased = destGallons;
+          destWaiverApplied = destWaiverMet_full;
+        }
       }
     }
 
@@ -350,14 +385,15 @@ function calculate() {
       tankerPenaltyBurn, extraTankeredLbs, totalOriginBuyLbs,
       tankerGallonsExtra, tankerCostExtra, destBuyLbs, destGallons, buyDestCost,
       destFeesIfNoBuy, destFeesIfBuy, destFeeDelta,
-      totalTankerLegCost, totalBuyLegCost, savings, recommendation, optimalBuyOriginLbs, capped
+      totalTankerLegCost, totalBuyLegCost, savings, recommendation, optimalBuyOriginLbs, capped,
+      legMaxFuel, minGalToWaive, destGallonsPurchased, destWaiverApplied, destWaiverMet_full
     });
   }
 
   const totalSavings = totalBaselineCost - totalTankerCost;
   const savingsPct = totalBaselineCost > 0 ? (totalSavings / totalBaselineCost * 100) : 0;
 
-  const _resultObj = { legAnalyses, totalTankerCost, totalBaselineCost, totalSavings, savingsPct, warnings, fuelTypeLabel, penaltyPct, maxFuel };
+  const _resultObj = { legAnalyses, totalTankerCost, totalBaselineCost, totalSavings, savingsPct, warnings, fuelTypeLabel, penaltyPct, defaultMaxFuel };
   window.__lastCalcResult = _resultObj;
   renderResults(_resultObj);
 }
@@ -464,17 +500,24 @@ OPTION B — BUY at ${lg.dest}:
   Fuel to purchase: ${fmt0(a.destBuyLbs)} lb
   Gallons at ${destDens} lb/gal: ${fmt(a.destGallons)} gal
   Fuel cost: ${fmt(a.destGallons)} × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
-  Destination fees (waivable waived by fuel purchase): ${fmt$(a.destFeesIfBuy)}
+  Waiver threshold: ${fmt0(a.minGalToWaive)} gal — dest uplift ${fmt(a.destGallons)} gal ${a.destWaiverMet_full ? '≥ threshold → waivable fees credited' : '< threshold → waivable fees NOT credited'}
+  Destination fees applied to Option B: ${fmt$(a.destFeesIfBuy)}
   → Option B total: ${fmt$(a.totalBuyLegCost)}
 
 DELTA (Option B − Option A) = ${fmt$(a.savings)}</div>
 
+<b>Plan for this leg:</b>
+  Max fuel used for this leg: <b>${fmt0(a.legMaxFuel)} lb</b>
+  Estimated destination gallons purchased after tankering: <b>${fmt(a.destGallonsPurchased)} gal</b>
+  Waiver threshold: <b>${fmt0(a.minGalToWaive)} gal</b>
+  Waivable fee savings included: <b>${a.destWaiverApplied ? 'YES' : 'NO'}</b>
+
 <b>Action:</b> ${a.recommendation === 'TANKER'
-  ? `Purchase <b>${fmt0(buyOrigin)} lb</b> at ${lg.origin} (leg burn ${fmt0(lg.fuelRequired)} + tanker ${fmt0(a.optimalBuyOriginLbs)}). Do not fuel at ${lg.dest}.`
+  ? `Purchase <b>${fmt0(buyOrigin)} lb</b> at ${lg.origin} (leg burn ${fmt0(lg.fuelRequired)} + tanker ${fmt0(a.optimalBuyOriginLbs)}). ${a.capped ? `Also purchase <b>${fmt(a.destGallonsPurchased)} gal</b> at ${lg.dest} to complete the reserve.` : `Do not fuel at ${lg.dest}.`}`
   : a.recommendation === 'BUY'
-    ? `Purchase only ${fmt0(lg.fuelRequired)} lb at ${lg.origin} and purchase <b>${fmt0(buyDest)} lb</b> at ${lg.dest}.`
+    ? `Purchase only ${fmt0(lg.fuelRequired)} lb at ${lg.origin} and purchase <b>${fmt0(buyDest)} lb</b> (≈ ${fmt(a.destGallonsPurchased)} gal) at ${lg.dest}.`
     : `Either purchasing at origin or destination yields approximately the same cost.`}
-${a.capped ? '<br><b style="color:#b91c1c;">Note: capped by max fuel load; partial fuel is purchased at destination.</b>' : ''}
+${a.capped ? '<br><b style="color:#b91c1c;">Note: capped by per-leg max fuel load; partial fuel is purchased at destination.</b>' : ''}
 `;
     }
     return `
@@ -592,20 +635,28 @@ OPTION B — BUY at ${lg.dest}:
   Fuel to purchase: ${fmt0(a.destBuyLbs)} lb
   Gallons at ${destDens} lb/gal: ${fmt(a.destGallons)} gal
   Fuel cost: ${fmt(a.destGallons)} × $${(lg.priceDest||0).toFixed(2)} = ${fmt$(a.buyDestCost)}
-  Destination fees (waivable waived by fuel purchase): ${fmt$(a.destFeesIfBuy)}
+  Waiver threshold: ${fmt0(a.minGalToWaive)} gal — dest uplift ${fmt(a.destGallons)} gal ${a.destWaiverMet_full ? '≥ threshold → waivable fees credited' : '< threshold → waivable fees NOT credited'}
+  Destination fees applied to Option B: ${fmt$(a.destFeesIfBuy)}
   → Option B total: ${fmt$(a.totalBuyLegCost)}
 
 DELTA (Option B − Option A) = ${fmt$(a.savings)}</div>`;
 
       const action = a.recommendation === 'TANKER'
-        ? `Purchase <b>${fmt0(buyOrigin)} lb</b> at ${lg.origin} (leg burn ${fmt0(lg.fuelRequired)} + tanker ${fmt0(a.optimalBuyOriginLbs)}). Do not fuel at ${lg.dest}.`
+        ? `Purchase <b>${fmt0(buyOrigin)} lb</b> at ${lg.origin} (leg burn ${fmt0(lg.fuelRequired)} + tanker ${fmt0(a.optimalBuyOriginLbs)}). ${a.capped ? `Also purchase <b>${fmt(a.destGallonsPurchased)} gal</b> at ${lg.dest} to complete the reserve.` : `Do not fuel at ${lg.dest}.`}`
         : a.recommendation === 'BUY'
-          ? `Purchase only ${fmt0(lg.fuelRequired)} lb at ${lg.origin} and purchase <b>${fmt0(buyDest)} lb</b> at ${lg.dest}.`
+          ? `Purchase only ${fmt0(lg.fuelRequired)} lb at ${lg.origin} and purchase <b>${fmt0(buyDest)} lb</b> (≈ ${fmt(a.destGallonsPurchased)} gal) at ${lg.dest}.`
           : `Either purchasing at origin or destination yields approximately the same cost.`;
 
+      const planSummary = `<div style="font-size:10.5px; line-height:1.6; margin:6px 0; padding:6px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px;"><b>Plan for this leg:</b><br>
+                &bull; Max fuel used for this leg: <b>${fmt0(a.legMaxFuel)} lb</b><br>
+                &bull; Estimated destination gallons purchased after tankering: <b>${fmt(a.destGallonsPurchased)} gal</b><br>
+                &bull; Waiver threshold: <b>${fmt0(a.minGalToWaive)} gal</b><br>
+                &bull; Waivable fee savings included: <b>${a.destWaiverApplied ? 'YES' : 'NO'}</b>
+              </div>`;
       body = `<div style="font-size:10.5px; line-height:1.5;">Fuel needed at ${lg.dest} arrival: <b>${fmt0(a.fuelNeededAtDest)} lb</b> ${a.isLast ? '(reserve)' : '(next leg burn)'}.</div>
               ${calcBlock}
-              <div style="font-size:10.5px; line-height:1.5;"><b>Action:</b> ${action}${a.capped ? '<br><b style="color:#b91c1c;">Note: capped by max fuel load; partial fuel is purchased at destination.</b>' : ''}</div>`;
+              ${planSummary}
+              <div style="font-size:10.5px; line-height:1.5;"><b>Action:</b> ${action}${a.capped ? '<br><b style="color:#b91c1c;">Note: capped by per-leg max fuel load; partial fuel is purchased at destination.</b>' : ''}</div>`;
     }
 
     return `<div style="background:#f8fafc; border-left:3px solid #0b5cd8; padding:10px 12px; border-radius:4px; margin:10px 0;">
@@ -792,13 +843,14 @@ function saveState() {
     tail: $('#tail').value,
     acType: $('#ac-type').value,
     fuelType: $('#fuel-type').value,
-    maxFuel: $('#max-fuel').value,
+    defaultMaxFuel: $('#default-max-fuel').value,
     minReserve: $('#min-reserve').value,
     tankerPenalty: $('#tanker-penalty').value,
     legs: Array.from($$('#legs-container .leg')).map(readLeg).map(l => ({
       origin: l.origin, dest: l.dest, fboOrigin: l.fboOrigin, fboDest: l.fboDest,
       fuelRequired: l.fuelRequired, priceOrigin: l.priceOrigin, priceDest: l.priceDest,
       tempOrigin: l.tempOrigin, tempDest: l.tempDest,
+      maxFuel: l.maxFuel, minGalToWaive: l.minGalToWaive,
       ...['ramp','handling','landing','facility','overnight','other'].reduce((o,f)=>{
         o[`fee_${f}_o`] = l.origFees[f].amount; o[`fee_${f}_d`] = l.destFees[f].amount;
         o[`wv_${f}_o`] = l.origFees[f].waivable; o[`wv_${f}_d`] = l.destFees[f].waivable;
@@ -834,7 +886,8 @@ function loadState() {
         $('#tail').value = data.tail || '';
         $('#ac-type').value = data.acType || '';
         $('#fuel-type').value = data.fuelType || 'JETA';
-        $('#max-fuel').value = data.maxFuel || 14620;
+        // Support both new (defaultMaxFuel) and legacy (maxFuel) save files.
+        $('#default-max-fuel').value = data.defaultMaxFuel || data.maxFuel || 14620;
         $('#min-reserve').value = data.minReserve || 0;
         $('#tanker-penalty').value = data.tankerPenalty || 3;
         $('#legs-container').innerHTML = '';
@@ -853,7 +906,7 @@ function resetAll() {
   if (!confirm('Reset all inputs? This cannot be undone.')) return;
   ['trip-name','pilot','copilot','tail','ac-type'].forEach(id => $('#' + id).value = '');
   $('#trip-date').value = new Date().toISOString().slice(0,10);
-  $('#max-fuel').value = 14620;
+  $('#default-max-fuel').value = 14620;
   $('#min-reserve').value = 0;
   $('#tanker-penalty').value = 3;
   $('#fuel-type').value = 'JETA';

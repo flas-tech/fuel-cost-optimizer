@@ -148,15 +148,39 @@ async function resolveAirport(code) {
   return null;
 }
 
-// Fetch current temperature (Celsius) at given lat/lon via Open-Meteo (free, no API key).
-async function getCurrentTemperature(lat, lon) {
-  try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&temperature_unit=celsius`;
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('weather fetch failed');
-    const j = await r.json();
-    return j.current && typeof j.current.temperature_2m === 'number' ? j.current.temperature_2m : null;
-  } catch (e) {
-    return null;
+// Fetch current temperature (Celsius) from Aviation Weather Center METAR for the given ICAO code.
+// AWC does not send CORS headers, so we try direct first (in case AWC ever enables it), then
+// fall through a small list of public CORS proxies. Returns null on any failure — the caller
+// alerts the user to enter the temperature manually.
+async function getCurrentTemperature(icaoCode) {
+  const code = (icaoCode || '').toUpperCase().trim();
+  if (!code) return null;
+  const awcUrl = `https://aviationweather.gov/api/data/metar?ids=${encodeURIComponent(code)}&format=json&taf=false`;
+
+  // Ordered list of attempts. Direct first (works if the user has installed a browser CORS
+  // extension or if AWC ever enables CORS). Then a couple of public proxies. Each attempt has
+  // a short timeout so a hung proxy doesn't stall the UI.
+  const attempts = [
+    { url: awcUrl,                                                                     timeout: 5000 },
+    { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(awcUrl)}`,           timeout: 8000 },
+    { url: `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(awcUrl)}`,     timeout: 8000 }
+  ];
+
+  for (const a of attempts) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), a.timeout);
+      const r = await fetch(a.url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!r.ok) continue;
+      const j = await r.json();
+      // AWC returns an array of METAR objects with a `temp` field in Celsius.
+      if (Array.isArray(j) && j.length > 0 && typeof j[0].temp === 'number') {
+        return j[0].temp;
+      }
+    } catch (e) {
+      // Try next attempt.
+    }
   }
+  return null;
 }
